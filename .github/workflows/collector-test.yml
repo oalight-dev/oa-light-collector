@@ -1,0 +1,39 @@
+name: Collector - manual validation only
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: oa-collector-manual-test
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install checksum-verified Dart
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base=https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.0/sdk
+          file=dartsdk-linux-x64-release.zip
+          curl -fsSL --max-time 180 "$base/$file" -o "$file"
+          echo "90f7fd75fe21e16437778df882f280910d9bbd4809c90024f21de82435dded1d  $file" | sha256sum --check -
+          unzip -q "$file"
+          echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
+      - name: Collect and validate without uploading
+        shell: bash
+        env:
+          TOE_CONTROL_JSON: ${{ secrets.TOE_CONTROL_JSON }}
+        run: |
+          set -euo pipefail
+          file=OA-Collector-GitHub-Source.tar.gz
+          echo "68cfd803f31a4b2909fd0391e607069bed83fe3ab9a79dd12431728e714cb721  $file" | sha256sum --check -
+          dir=$(mktemp -d)
+          tar --no-same-owner -xzf "$file" -C "$dir"
+          cd "$dir"
+          bash cloud/collect-once.sh
