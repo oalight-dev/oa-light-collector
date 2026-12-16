@@ -1,0 +1,43 @@
+name: Chernivtsi - manual diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test two official requests and unchanged decoder
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=OA-Collector-GitHub-Source.tar.gz
+          echo "68cfd803f31a4b2909fd0391e607069bed83fe3ab9a79dd12431728e714cb721  $archive" | sha256sum --check -
+          dir=$(mktemp -d)
+          tar -xzf "$archive" -C "$dir" --no-same-owner
+          cd "$dir"
+          node --input-type=module <<'NODE'
+          import {refreshCoe} from './phone-pilot-20261216/coe.mjs';
+          const records=await refreshCoe({out:'./probe-output',fetcher:async(url,options)=>{
+            const day=new URL(url).searchParams.has('next')?'tomorrow':'today';
+            const start=Date.now();
+            try {
+              const response=await fetch(url,options);
+              console.log(JSON.stringify({day,http:response.status,ms:Date.now()-start,type:response.headers.get('content-type'),challenge:response.headers.get('cf-mitigated'),cache:response.headers.get('cf-cache-status')}));
+              return response;
+            } catch(error) {
+              console.log(JSON.stringify({day,error:error.name,cause:error.cause?.code??null,ms:Date.now()-start}));
+              throw error;
+            }
+          }});
+          for(const i of [0,1]){
+            const rows=records.map(x=>x.snapshot.days[i]);
+            const counts={};
+            for(const row of rows) counts[row.status]=(counts[row.status]??0)+1;
+            console.log(JSON.stringify({date:rows[0].date,counts}));
+          }
+          NODE
