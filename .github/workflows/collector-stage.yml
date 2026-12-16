@@ -1,6 +1,8 @@
 name: Collector - seven regions to Cloudflare stage
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "3,13,23,33,43,53 * 16-18 12 *"
 permissions:
   contents: read
   id-token: write
@@ -12,10 +14,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Check approved pilot window
+        id: window
+        shell: bash
+        run: |
+          if (( $(date -u +%s) < $(date -u -d "2026-12-18T14:15:00Z" +%s) )); then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Approved staging window ended; no external work."
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: steps.window.outputs.open == 'true'
         with:
           persist-credentials: false
       - name: Install checksum-verified Dart
+        if: steps.window.outputs.open == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -27,6 +40,7 @@ jobs:
           unzip -q "$file"
           echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
       - name: Collect and write to isolated Cloudflare staging
+        if: steps.window.outputs.open == 'true'
         shell: bash
         env:
           TOE_CONTROL_JSON: ${{ secrets.TOE_CONTROL_JSON }}
@@ -53,13 +67,6 @@ jobs:
           if(!auth.ok) throw new Error("GitHub did not issue the stage identity");
           const token=(await auth.json()).value;
           if(typeof token!=="string"||!token)throw new Error("Missing stage identity");
-          const [header, payload, sig] = token.split(".");
-          const h=JSON.parse(Buffer.from(header,"base64url")), c=JSON.parse(Buffer.from(payload,"base64url"));
-          const keyset=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{redirect:"error",signal:AbortSignal.timeout(8000)});
-          const pub=keyset.ok?(await keyset.json()).keys.find(x=>x.kid===h.kid):null;
-          const imported=pub?await crypto.subtle.importKey("jwk",pub,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]):null;
-          const signature=imported?await crypto.subtle.verify("RSASSA-PKCS1-v1_5",imported,Buffer.from(sig,"base64url"),Buffer.from(header+"."+payload)):false;
-          console.log("Stage identity checks",JSON.stringify({issuer:c.iss==="https://token.actions.githubusercontent.com",audience:c.aud==="oa-light-collector-cloud-stage-v1",legacySub:c.sub==="repo:oalight-dev/oa-light-collector:ref:refs/heads/main",immutableSub:c.sub==="repo:oalight-dev@369861390/oa-light-collector@1499206691:ref:refs/heads/main",repository:c.repository_id==="1499206691",owner:c.repository_owner_id==="369861390",workflow:c.workflow_ref==="oalight-dev/oa-light-collector/.github/workflows/collector-stage.yml@refs/heads/main",event:c.event_name==="workflow_dispatch",runner:c.runner_environment==="github-hosted",runNumberType:typeof c.run_number,jwksHttp:keyset.status,signature,ttl:c.exp-c.iat,issuedAgo:Math.floor(Date.now()/1000)-c.iat,nbfDelta:c.nbf-c.iat,alg:h.alg,tokenLength:token.length}));
           const r=await fetch(stage+"/stage/v1/snapshot",{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),headers:{"content-type":"application/json",authorization:"Bearer "+token},body:JSON.stringify(data)});
           if(r.status!==201)throw new Error("Staging rejected snapshot (HTTP "+r.status+")");
           const receipt=await r.json();
