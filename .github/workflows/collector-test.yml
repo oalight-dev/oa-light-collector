@@ -1,4 +1,4 @@
-name: Collector - manual validation only
+name: Collector - seven regions (manual only)
 on:
   workflow_dispatch:
 permissions:
@@ -22,18 +22,22 @@ jobs:
           base=https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.0/sdk
           file=dartsdk-linux-x64-release.zip
           curl -fsSL --max-time 180 "$base/$file" -o "$file"
-          echo "90f7fd75fe21e16437778df882f280910d9bbd4809c90024f21de82435dded1d  $file" | sha256sum --check -
+          echo "90f7fd75fe21e16437778df882f280910d9bbd4809c90024f21de82435dded1d $file" | sha256sum --check -
           unzip -q "$file"
           echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
-      - name: Collect and validate without uploading
+      - name: Collect and validate seven regions without uploading
         shell: bash
         env:
           TOE_CONTROL_JSON: ${{ secrets.TOE_CONTROL_JSON }}
         run: |
           set -euo pipefail
           file=OA-Collector-GitHub-Source.tar.gz
-          echo "68cfd803f31a4b2909fd0391e607069bed83fe3ab9a79dd12431728e714cb721  $file" | sha256sum --check -
+          echo "68cfd803f31a4b2909fd0391e607069bed83fe3ab9a79dd12431728e714cb721 $file" | sha256sum --check -
           dir=$(mktemp -d)
           tar --no-same-owner -xzf "$file" -C "$dir"
           cd "$dir"
+          # Keep Chernivtsi in the separate diagnostic workflow.
+          sed -i '/^import {refreshCoe}/d; s/\[refreshRoe,refreshCoe\]/[refreshRoe]/' phone-pilot-20261216/refresh.mjs
+          sed -i "s/'toe','coe','roe'/'toe','roe'/" cloud/validate.mjs
+          ! grep -q refreshCoe phone-pilot-20261216/refresh.mjs
           bash cloud/collect-once.sh
