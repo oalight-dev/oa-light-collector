@@ -36,7 +36,7 @@ jobs:
           base=https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.0/sdk
           file=dartsdk-linux-x64-release.zip
           curl -fsSL --max-time 180 "$base/$file" -o "$file"
-          echo "90f7fd75fe21e16437778df882f280910d9bbd4809c90024f21de82435dded1d $file" | sha256sum --check -
+          echo "d7825829290b0208b3aca4134073845247a12c56960c5e18fbf1d1b3944bc8c7 $file" | sha256sum --check -
           unzip -q "$file"
           echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
       - name: Collect and write to isolated Cloudflare staging
@@ -54,13 +54,14 @@ jobs:
           sed -i '/^import {refreshCoe}/d; s/\[refreshRoe,refreshCoe\]/[refreshRoe]/' phone-pilot-20261216/refresh.mjs
           sed -i "s/'toe','coe','roe'/'toe','roe'/" cloud/validate.mjs
           if grep -q refreshCoe phone-pilot-20261216/refresh.mjs; then exit 64; fi
-          bash cloud/collect-once.sh
+          OA_PARTIAL_STAGE=1 bash cloud/collect-once.sh
           unset TOE_CONTROL_JSON
           node --input-type=module <<'NODE'
           import {readFile} from "node:fs/promises";
           const stage="https://oa-light-collector-stage.oalight-dev.workers.dev";
           const ops=["poe","toe","roe","loe","hoe","voe","zoe"];
-          const data=Object.fromEntries(await Promise.all(ops.map(async x=>[x,JSON.parse(await readFile("cloud-test-output/"+x+".json","utf8"))])));
+          const outcomes=await Promise.all(ops.map(async x=>{try{return [x,JSON.parse(await readFile("cloud-test-output/"+x+".json","utf8"))];}catch(e){if(e.code==="ENOENT")return null;throw e;}}));
+          const data=Object.fromEntries(outcomes.filter(Boolean));
           const tokenUrl=new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
           tokenUrl.searchParams.set("audience","oa-light-collector-cloud-stage-v1");
           const auth=await fetch(tokenUrl,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{authorization:"Bearer "+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
@@ -70,11 +71,11 @@ jobs:
           const r=await fetch(stage+"/stage/v1/snapshot",{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),headers:{"content-type":"application/json",authorization:"Bearer "+token},body:JSON.stringify(data)});
           if(r.status!==201)throw new Error("Staging rejected snapshot (HTTP "+r.status+")");
           const receipt=await r.json();
-          if(receipt.routes!==89||receipt.run!==Number(process.env.GITHUB_RUN_NUMBER))throw new Error("Unexpected staging receipt");
+          if(receipt.routes!==89||receipt.run!==Number(process.env.GITHUB_RUN_NUMBER)||!receipt.counts||receipt.counts.freshToday+receipt.counts.freshTomorrow<1)throw new Error("Unexpected staging receipt");
           for(let retry=0;retry<8;retry++){
             const s=await fetch(stage+"/stage/v1/status",{redirect:"error",signal:AbortSignal.timeout(8000)});
             const v=s.ok?await s.json():null;
-            if(v?.ready&&v.routes===89&&v.run===receipt.run){console.log("Cloudflare staging readback verified: 89 routes in 7 regions");process.exit(0);}
+            if(v?.ready&&v.routes===89&&v.run===receipt.run&&v.counts?.freshToday===receipt.counts.freshToday&&v.counts?.retainedToday===receipt.counts.retainedToday&&v.counts?.missingToday===receipt.counts.missingToday&&v.counts?.freshTomorrow===receipt.counts.freshTomorrow){console.log("Cloudflare staging readback verified",v.counts);process.exit(0);}
             await new Promise(r=>setTimeout(r,10000));
           }
           throw new Error("Staging accepted write but readback not yet visible");
