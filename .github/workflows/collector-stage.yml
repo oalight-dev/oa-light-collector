@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           file=OA-Collector-GitHub-Source.tar.gz
-          echo "68cfd803f31a4b2909fd0391e607069bed83fe3ab9a79dd12431728e714cb721 $file" | sha256sum --check -
+          echo "3878e54e44cb1fd0f0e071dbcf9dd1a14a5f60383c46d9e6f64e7d694d48863a $file" | sha256sum --check -
           dir=$(mktemp -d)
           tar --no-same-owner -xzf "$file" -C "$dir"
           cd "$dir"
