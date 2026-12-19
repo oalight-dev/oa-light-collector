@@ -18,7 +18,7 @@ jobs:
         id: window
         shell: bash
         run: |
-          if (( $(date -u +%s) < $(date -u -d "2026-12-18T14:15:00Z" +%s) )); then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == oalight-dev && "$GITHUB_RUN_ATTEMPT" == 1 ]] && (( $(date -u +%s) < $(date -u -d "2026-12-19T07:15:00Z" +%s) )); then
             echo "open=true" >> "$GITHUB_OUTPUT"
           else
             echo "Approved staging window ended; no external work."
