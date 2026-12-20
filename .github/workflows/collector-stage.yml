@@ -2,7 +2,7 @@ name: Collector - seven regions to Cloudflare stage
 on:
   workflow_dispatch:
   schedule:
-    - cron: "7,27,47 8-13 19 12 *"
+    - cron: "7,27,47 * 20-23 12 *"
 permissions:
   contents: read
   id-token: write
@@ -18,7 +18,7 @@ jobs:
         id: window
         shell: bash
         run: |
-          if [[ ("$GITHUB_EVENT_NAME" == schedule || ("$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == oalight-dev)) && "$GITHUB_RUN_ATTEMPT" == 1 ]] && (( $(date -u +%s) < $(date -u -d "2026-12-20T11:05:00Z" +%s) )); then
+          if [[ ("$GITHUB_EVENT_NAME" == schedule || ("$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == oalight-dev)) && "$GITHUB_RUN_ATTEMPT" == 1 ]] && (( $(date -u +%s) < $(date -u -d "2026-12-24T00:00:00Z" +%s) )); then
             echo "open=true" >> "$GITHUB_OUTPUT"
           else
             echo "Approved staging window ended; no external work."
