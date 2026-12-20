@@ -46,8 +46,8 @@ jobs:
           TOE_CONTROL_JSON: ${{ secrets.TOE_CONTROL_JSON }}
         run: |
           set -euo pipefail
-          file=OA-Collector-GitHub-Source.tar.gz
-          echo "d7825829290b0208b3aca4134073845247a12c56960c5e18fbf1d1b3944bc8c7 $file" | sha256sum --check -
+          file=OA-Collector-Stage-Source.tar.gz
+          echo "51d5282a23becc8eb5b087f79474655f677d1938022f528a9d886c550598e585 $file" | sha256sum --check -
           dir=$(mktemp -d)
           tar --no-same-owner -xzf "$file" -C "$dir"
           cd "$dir"
