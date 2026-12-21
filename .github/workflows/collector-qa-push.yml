@@ -13,7 +13,7 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import base64, datetime, json, os, urllib.error, urllib.parse, urllib.request
+          import datetime, json, os, urllib.error, urllib.parse, urllib.request
           def request_json(label, url, headers=None, body=None):
               request = urllib.request.Request(url, data=body, headers=headers or {})
               try:
@@ -36,12 +36,8 @@ jobs:
               raise SystemExit('QA access window closed')
           audience = '//iam.googleapis.com/projects/701822352771/locations/global/workloadIdentityPools/oa-light-qa-push/providers/github-qa-push'
           oidc = request_json('GitHub OIDC', os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&' + urllib.parse.urlencode({'audience': 'https:' + audience}), {'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})['value']
-          segment = oidc.split('.')[1]
-          claims = json.loads(base64.urlsafe_b64decode(segment + '=' * (-len(segment) % 4)))
-          expected = {'repository_owner_id': '369861390', 'repository_id': '1499206691', 'ref': 'refs/heads/main', 'workflow_ref': 'oalight-dev/oa-light-collector/.github/workflows/collector-qa-push.yml@refs/heads/main', 'event_name': 'workflow_dispatch', 'sub': 'repo:oalight-dev/oa-light-collector:ref:refs/heads/main'}
-          mismatches = [key for key, value in expected.items() if claims.get(key) != value]
-          print('Claim mismatches: ' + (', '.join(mismatches) or 'none'))
-          token = request_json('Google STS', 'https://sts.googleapis.com/v1/token', {'Content-Type': 'application/x-www-form-urlencoded'}, urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange', 'audience': audience, 'scope': 'https://www.googleapis.com/auth/cloud-platform', 'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token', 'subject_token_type': 'urn:ietf:params:oauth:token-type:jwt', 'subject_token': oidc}).encode())['access_token']
+          federated_token = request_json('Google STS', 'https://sts.googleapis.com/v1/token', {'Content-Type': 'application/x-www-form-urlencoded'}, urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange', 'audience': audience, 'scope': 'https://www.googleapis.com/auth/cloud-platform', 'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token', 'subject_token_type': 'urn:ietf:params:oauth:token-type:jwt', 'subject_token': oidc}).encode())['access_token']
+          token = request_json('QA service account short-lived token', 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/oa-qa-fcm-sender@oa-light.iam.gserviceaccount.com:generateAccessToken', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + federated_token}, json.dumps({'scope': ['https://www.googleapis.com/auth/firebase.messaging'], 'lifetime': '600s'}).encode())['accessToken']
           request_json('FCM validate-only', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps({'validate_only': True, 'message': {'topic': 'oa_qa_validate_only', 'data': {'kind': 'qa_auth_check'}}}).encode())
           print('FCM authorization verified; validate_only=true; no delivery requested.')
           PY
