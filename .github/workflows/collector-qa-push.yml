@@ -1,0 +1,33 @@
+name: QA FCM authorization check (no delivery)
+on: workflow_dispatch
+permissions:
+  contents: none
+  id-token: write
+jobs:
+  validate-only:
+    if: github.repository_id == '1499206691' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate FCM authorization without sending
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, urllib.error, urllib.parse, urllib.request
+          def request_json(label, url, headers=None, body=None):
+              request = urllib.request.Request(url, data=body, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(request, timeout=20) as result:
+                      return json.load(result)
+              except urllib.error.HTTPError as error:
+                  raise SystemExit(f'{label}: HTTP {error.code}') from None
+              except (urllib.error.URLError, TimeoutError, ValueError):
+                  raise SystemExit(f'{label}: request failed') from None
+          if datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026,12,24,tzinfo=datetime.timezone.utc):
+              raise SystemExit('QA access window closed')
+          audience = '//iam.googleapis.com/projects/701822352771/locations/global/workloadIdentityPools/oa-light-qa-push/providers/github-qa-push'
+          oidc = request_json('GitHub OIDC', os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&' + urllib.parse.urlencode({'audience': audience}), {'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})['value']
+          token = request_json('Google STS', 'https://sts.googleapis.com/v1/token', {'Content-Type': 'application/x-www-form-urlencoded'}, urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange', 'audience': audience, 'scope': 'https://www.googleapis.com/auth/cloud-platform', 'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token', 'subject_token_type': 'urn:ietf:params:oauth:token-type:jwt', 'subject_token': oidc}).encode())['access_token']
+          request_json('FCM validate-only', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps({'validate_only': True, 'message': {'topic': 'oa_qa_validate_only', 'data': {'kind': 'qa_auth_check'}}}).encode())
+          print('FCM authorization verified; validate_only=true; no delivery requested.')
+          PY
