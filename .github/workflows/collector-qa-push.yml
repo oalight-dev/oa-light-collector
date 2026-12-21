@@ -6,6 +6,11 @@ on:
         description: Deliver one private signal only for an actual changed staging graph
         type: boolean
         default: false
+      control_route:
+        description: Exact monitored queue for one private QA delivery
+        type: choice
+        options: [if-32, if-62, toe-61-south]
+        default: if-32
       expected_run:
         description: Exact new staging run number (required for delivery)
         type: string
@@ -22,6 +27,7 @@ jobs:
       - name: Validate authorization or send one private POCO signal
         env:
           QA_DELIVER: ${{ inputs.deliver_to_poco }}
+          QA_CONTROL_ROUTE: ${{ inputs.control_route }}
           QA_STAGE_RUN: ${{ inputs.expected_run }}
           QA_POCO_NAMESPACE: ${{ secrets.OA_QA_POCO_TOPIC_NAMESPACE }}
         shell: bash
@@ -56,22 +62,31 @@ jobs:
           if live:
               prefix = os.environ.get('QA_POCO_NAMESPACE', '')
               expected_run = os.environ.get('QA_STAGE_RUN', '')
-              if not re.fullmatch(r'oa_qa_poco_[a-f0-9]{32}', prefix) or not expected_run.isascii() or not expected_run.isdigit() or len(expected_run) > 6 or int(expected_run) <= 133:
+              if not re.fullmatch(r'oa_qa_poco_[a-f0-9]{32}', prefix) or not expected_run.isascii() or not expected_run.isdigit() or len(expected_run) > 6 or int(expected_run) <= 136:
                   raise SystemExit('No eligible POCO target and newer staging run')
+              routes = {
+                  'if-32': ('poe', '3.2', [{'from':'08:00','to':'11:00','state':'off'}]),
+                  'if-62': ('poe', '6.2', [{'from':'11:00','to':'14:00','state':'off'}]),
+                  'toe-61-south': ('toe', '6.1#Пд', [{'from':'12:30','to':'13:00','state':'maybe'},{'from':'13:00','to':'15:30','state':'off'},{'from':'15:30','to':'16:00','state':'maybe'}]),
+              }
+              candidate = routes.get(os.environ.get('QA_CONTROL_ROUTE'))
+              if candidate is None:
+                  raise SystemExit('Unsupported control route')
+              operator, queue, baseline = candidate
               root = 'https://oa-light-collector-stage.oalight-dev.workers.dev'
               get_run = lambda: request_json('stage status', root + '/stage/v1/status', {'Cache-Control': 'no-cache'})
               before = get_run()
-              envelope = request_json('exact stage route', root + '/preview/v1/poe/3.2.json', {'Cache-Control': 'no-cache'})
+              envelope = request_json('exact stage route', root + '/preview/v1/' + operator + '/' + urllib.parse.quote(queue, safe='') + '.json', {'Cache-Control': 'no-cache'})
               after = get_run()
-              if str(before.get('run')) != expected_run or str(after.get('run')) != expected_run or before.get('publishedAt') != after.get('publishedAt') or envelope.get('operator') != 'poe' or envelope.get('queue') != '3.2':
+              if str(before.get('run')) != expected_run or str(after.get('run')) != expected_run or before.get('publishedAt') != after.get('publishedAt') or envelope.get('operator') != operator or envelope.get('queue') != queue:
                   raise SystemExit('QA staging revision mismatch')
               day = next((d for d in envelope.get('days', []) if d.get('date') == '2026-12-22'), None)
               if not day or day.get('status') != 'confirmed' or not day.get('publishedLocal') or not isinstance(day.get('intervals'), list):
                   raise SystemExit('No fresh confirmed schedule for the control day')
-              if day['intervals'] == [{'from': '08:00', 'to': '11:00', 'state': 'off'}]:
+              if day['intervals'] == baseline:
                   raise SystemExit('Unchanged official intervals; no signal sent')
-              data = {'kind': 'oa_schedule_changed', 'operator': 'poe', 'queue': '3.2', 'date': day['date']}
-              payload = {'message': {'topic': prefix + '_poe_' + '3.2'.encode().hex(), 'android': {'priority': 'normal', 'ttl': '180s'}, 'data': data}}
+              data = {'kind': 'oa_schedule_changed', 'operator': operator, 'queue': queue, 'date': day['date']}
+              payload = {'message': {'topic': prefix + '_' + operator + '_' + queue.encode('utf-8').hex(), 'android': {'priority': 'normal', 'ttl': '180s'}, 'data': data}}
               digest = hashlib.sha256(json.dumps(day['intervals'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
               request_json('FCM POCO send', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps(payload).encode())
               print('Firebase accepted one private QA signal; stage run ' + expected_run + '; content SHA256 ' + digest)
