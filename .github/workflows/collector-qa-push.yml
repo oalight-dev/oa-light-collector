@@ -1,5 +1,15 @@
-name: QA FCM authorization check (no delivery)
-on: workflow_dispatch
+name: QA FCM POCO-only verification
+on:
+  workflow_dispatch:
+    inputs:
+      deliver_to_poco:
+        description: Deliver one private signal only for an actual changed staging graph
+        type: boolean
+        default: false
+      expected_run:
+        description: Exact new staging run number (required for delivery)
+        type: string
+        required: false
 permissions:
   contents: none
   id-token: write
@@ -9,11 +19,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Validate FCM authorization without sending
+      - name: Validate authorization or send one private POCO signal
+        env:
+          QA_DELIVER: ${{ inputs.deliver_to_poco }}
+          QA_STAGE_RUN: ${{ inputs.expected_run }}
+          QA_POCO_NAMESPACE: ${{ secrets.OA_QA_POCO_TOPIC_NAMESPACE }}
         shell: bash
         run: |
           python3 - <<'PY'
-          import datetime, json, os, urllib.error, urllib.parse, urllib.request
+          import datetime, hashlib, json, os, re, urllib.error, urllib.parse, urllib.request
           def request_json(label, url, headers=None, body=None):
               request = urllib.request.Request(url, data=body, headers=headers or {})
               try:
@@ -38,6 +52,30 @@ jobs:
           oidc = request_json('GitHub OIDC', os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&' + urllib.parse.urlencode({'audience': 'https:' + audience}), {'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})['value']
           federated_token = request_json('Google STS', 'https://sts.googleapis.com/v1/token', {'Content-Type': 'application/x-www-form-urlencoded'}, urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange', 'audience': audience, 'scope': 'https://www.googleapis.com/auth/cloud-platform', 'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token', 'subject_token_type': 'urn:ietf:params:oauth:token-type:jwt', 'subject_token': oidc}).encode())['access_token']
           token = request_json('QA service account short-lived token', 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/oa-qa-fcm-sender@oa-light.iam.gserviceaccount.com:generateAccessToken', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + federated_token}, json.dumps({'scope': ['https://www.googleapis.com/auth/firebase.messaging'], 'lifetime': '600s'}).encode())['accessToken']
+          live = os.environ.get('QA_DELIVER') == 'true'
+          if live:
+              prefix = os.environ.get('QA_POCO_NAMESPACE', '')
+              expected_run = os.environ.get('QA_STAGE_RUN', '')
+              if not re.fullmatch(r'oa_qa_poco_[a-f0-9]{32}', prefix) or not expected_run.isascii() or not expected_run.isdigit() or len(expected_run) > 6 or int(expected_run) <= 133:
+                  raise SystemExit('No eligible POCO target and newer staging run')
+              root = 'https://oa-light-collector-stage.oalight-dev.workers.dev'
+              get_run = lambda: request_json('stage status', root + '/stage/v1/status', {'Cache-Control': 'no-cache'})
+              before = get_run()
+              envelope = request_json('exact stage route', root + '/preview/v1/poe/3.2.json', {'Cache-Control': 'no-cache'})
+              after = get_run()
+              if str(before.get('run')) != expected_run or str(after.get('run')) != expected_run or before.get('publishedAt') != after.get('publishedAt') or envelope.get('operator') != 'poe' or envelope.get('queue') != '3.2':
+                  raise SystemExit('QA staging revision mismatch')
+              day = next((d for d in envelope.get('days', []) if d.get('date') == '2026-12-22'), None)
+              if not day or day.get('status') != 'confirmed' or not day.get('publishedLocal') or not isinstance(day.get('intervals'), list):
+                  raise SystemExit('No fresh confirmed schedule for the control day')
+              if day['intervals'] == [{'from': '08:00', 'to': '11:00', 'state': 'off'}]:
+                  raise SystemExit('Unchanged official intervals; no signal sent')
+              data = {'kind': 'oa_schedule_changed', 'operator': 'poe', 'queue': '3.2', 'date': day['date']}
+              payload = {'message': {'topic': prefix + '_poe_' + '3.2'.encode().hex(), 'android': {'priority': 'normal', 'ttl': '180s'}, 'data': data}}
+              digest = hashlib.sha256(json.dumps(day['intervals'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+              request_json('FCM POCO send', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps(payload).encode())
+              print('Firebase accepted one private QA signal; stage run ' + expected_run + '; content SHA256 ' + digest)
+              raise SystemExit(0)
           request_json('FCM validate-only', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps({'validate_only': True, 'message': {'topic': 'oa_qa_validate_only', 'data': {'kind': 'qa_auth_check'}}}).encode())
           print('FCM authorization verified; validate_only=true; no delivery requested.')
           PY
