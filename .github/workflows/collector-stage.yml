@@ -13,6 +13,8 @@ jobs:
   stage:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      push_plan: ${{ steps.publish.outputs.push_plan }}
     steps:
       - name: Check approved pilot window
         id: window
@@ -40,6 +42,7 @@ jobs:
           unzip -q "$file"
           echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
       - name: Collect and write to isolated Cloudflare staging
+        id: publish
         if: steps.window.outputs.open == 'true'
         shell: bash
         env:
@@ -57,11 +60,19 @@ jobs:
           OA_PARTIAL_STAGE=1 bash cloud/collect-once.sh
           unset TOE_CONTROL_JSON
           node --input-type=module <<'NODE'
-          import {readFile} from "node:fs/promises";
+          import {readFile, appendFile} from "node:fs/promises";
+          import {pathToFileURL} from "node:url";
+          import {join} from "node:path";
+          const {planPush,controlKeys}=await import(pathToFileURL(join(process.env.GITHUB_WORKSPACE,".github/workflows/qa-push-plan.mjs")).href);
           const stage="https://oa-light-collector-stage.oalight-dev.workers.dev";
           const ops=["poe","toe","roe","loe","hoe","voe","zoe"];
           const outcomes=await Promise.all(ops.map(async x=>{try{return [x,JSON.parse(await readFile("cloud-test-output/"+x+".json","utf8"))];}catch(e){if(e.code==="ENOENT")return null;throw e;}}));
           const data=Object.fromEntries(outcomes.filter(Boolean));
+          const readControls=()=>Promise.all(controlKeys.map(async key=>{
+            const [op,q]=key.split("/");
+            try{const r=await fetch(stage+"/preview/v1/"+op+"/"+encodeURIComponent(q)+".json",{redirect:"error",signal:AbortSignal.timeout(8000)});return r.ok?await r.json():null;}catch{return null;}
+          }));
+          const before=await readControls();
           const tokenUrl=new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
           tokenUrl.searchParams.set("audience","oa-light-collector-cloud-stage-v1");
           const auth=await fetch(tokenUrl,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{authorization:"Bearer "+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
@@ -75,8 +86,31 @@ jobs:
           for(let retry=0;retry<8;retry++){
             const s=await fetch(stage+"/stage/v1/status",{redirect:"error",signal:AbortSignal.timeout(8000)});
             const v=s.ok?await s.json():null;
-            if(v?.ready&&v.routes===89&&v.run===receipt.run&&v.counts?.freshToday===receipt.counts.freshToday&&v.counts?.retainedToday===receipt.counts.retainedToday&&v.counts?.missingToday===receipt.counts.missingToday&&v.counts?.freshTomorrow===receipt.counts.freshTomorrow){console.log("Cloudflare staging readback verified",v.counts);process.exit(0);}
+            if(v?.ready&&v.routes===89&&v.run===receipt.run&&v.counts?.freshToday===receipt.counts.freshToday&&v.counts?.retainedToday===receipt.counts.retainedToday&&v.counts?.missingToday===receipt.counts.missingToday&&v.counts?.freshTomorrow===receipt.counts.freshTomorrow){console.log("Cloudflare staging readback verified",v.counts);const after=await readControls();await appendFile(process.env.GITHUB_OUTPUT,"push_plan="+JSON.stringify(planPush(receipt,v,before,after))+"\n");process.exit(0);}
             await new Promise(r=>setTimeout(r,10000));
           }
           throw new Error("Staging accepted write but readback not yet visible");
+          NODE
+
+  dispatch-qa:
+    needs: stage
+    if: needs.stage.outputs.push_plan != '' && needs.stage.outputs.push_plan != '[]' && github.run_attempt == 1
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger only the existing private QA sender
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_PLAN: ${{ needs.stage.outputs.push_plan }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const plan=JSON.parse(process.env.PUSH_PLAN);
+          for(const inputs of plan){
+            const r=await fetch("https://api.github.com/repos/oalight-dev/oa-light-collector/actions/workflows/collector-qa-push.yml/dispatches",{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),headers:{authorization:"Bearer "+process.env.GH_TOKEN,"content-type":"application/json",accept:"application/vnd.github+json"},body:JSON.stringify({ref:"main",inputs})});
+            if(!r.ok)throw Error("QA dispatcher HTTP "+r.status);
+            console.log("Queued private QA control",inputs.control_route,inputs.event_date,inputs.expected_run);
+          }
           NODE

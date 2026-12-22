@@ -15,6 +15,10 @@ on:
         description: Exact new staging run number (required for delivery)
         type: string
         required: false
+      event_date:
+        description: Automatic collector change date; empty for manual control
+        type: string
+        required: false
 permissions:
   contents: none
   id-token: write
@@ -29,6 +33,7 @@ jobs:
           QA_DELIVER: ${{ inputs.deliver_to_poco }}
           QA_CONTROL_ROUTE: ${{ inputs.control_route }}
           QA_STAGE_RUN: ${{ inputs.expected_run }}
+          QA_EVENT_DATE: ${{ inputs.event_date }}
           QA_POCO_NAMESPACE: ${{ secrets.OA_QA_POCO_TOPIC_NAMESPACE }}
         shell: bash
         run: |
@@ -59,6 +64,10 @@ jobs:
           federated_token = request_json('Google STS', 'https://sts.googleapis.com/v1/token', {'Content-Type': 'application/x-www-form-urlencoded'}, urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange', 'audience': audience, 'scope': 'https://www.googleapis.com/auth/cloud-platform', 'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token', 'subject_token_type': 'urn:ietf:params:oauth:token-type:jwt', 'subject_token': oidc}).encode())['access_token']
           token = request_json('QA service account short-lived token', 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/oa-qa-fcm-sender@oa-light.iam.gserviceaccount.com:generateAccessToken', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + federated_token}, json.dumps({'scope': ['https://www.googleapis.com/auth/firebase.messaging'], 'lifetime': '600s'}).encode())['accessToken']
           live = os.environ.get('QA_DELIVER') == 'true'
+          event_date = os.environ.get('QA_EVENT_DATE', '')
+          automatic = bool(event_date)
+          if automatic and (not live or os.environ.get('GITHUB_ACTOR') != 'github-actions[bot]' or os.environ.get('GITHUB_RUN_ATTEMPT') != '1'):
+              raise SystemExit('Not an eligible automatic QA dispatch')
           if live:
               prefix = os.environ.get('QA_POCO_NAMESPACE', '')
               expected_run = os.environ.get('QA_STAGE_RUN', '')
@@ -67,23 +76,29 @@ jobs:
               routes = {
                   'if-32': ('poe', '3.2', [{'from':'08:00','to':'11:00','state':'off'}]),
                   'if-62': ('poe', '6.2', [{'from':'11:00','to':'14:00','state':'off'}]),
-                  'toe-61-south': ('toe', '6.1#Пд', [{'from':'12:30','to':'13:00','state':'maybe'},{'from':'13:00','to':'15:30','state':'off'},{'from':'15:30','to':'16:00','state':'maybe'}]),
+                  'toe-61-south': ('toe', '6.1#\u041f\u0434', [{'from':'12:30','to':'13:00','state':'maybe'},{'from':'13:00','to':'15:30','state':'off'},{'from':'15:30','to':'16:00','state':'maybe'}]),
               }
               candidate = routes.get(os.environ.get('QA_CONTROL_ROUTE'))
               if candidate is None:
                   raise SystemExit('Unsupported control route')
               operator, queue, baseline = candidate
               root = 'https://oa-light-collector-stage.oalight-dev.workers.dev'
-              get_run = lambda: request_json('stage status', root + '/stage/v1/status', {'Cache-Control': 'no-cache'})
+              stage_headers = {'Cache-Control': 'no-cache', 'User-Agent': 'OALight-QA-Sender/1.0 (+https://github.com/oalight-dev/oa-light-collector)'}
+              get_run = lambda: request_json('stage status', root + '/stage/v1/status', stage_headers)
               before = get_run()
-              envelope = request_json('exact stage route', root + '/preview/v1/' + operator + '/' + urllib.parse.quote(queue, safe='') + '.json', {'Cache-Control': 'no-cache'})
+              envelope = request_json('exact stage route', root + '/preview/v1/' + operator + '/' + urllib.parse.quote(queue, safe='') + '.json', stage_headers)
               after = get_run()
               if str(before.get('run')) != expected_run or str(after.get('run')) != expected_run or before.get('publishedAt') != after.get('publishedAt') or envelope.get('operator') != operator or envelope.get('queue') != queue:
                   raise SystemExit('QA staging revision mismatch')
-              day = next((d for d in envelope.get('days', []) if d.get('date') == '2026-12-22'), None)
+              if automatic:
+                  from zoneinfo import ZoneInfo
+                  today = datetime.datetime.now(ZoneInfo('Europe/Kyiv')).date()
+                  if event_date not in (today.isoformat(), (today+datetime.timedelta(days=1)).isoformat()):
+                      raise SystemExit('Change date no longer current')
+              day = next((d for d in envelope.get('days', []) if d.get('date') == (event_date if automatic else '2026-12-22')), None)
               if not day or day.get('status') != 'confirmed' or not day.get('publishedLocal') or not isinstance(day.get('intervals'), list):
                   raise SystemExit('No fresh confirmed schedule for the control day')
-              if day['intervals'] == baseline:
+              if not automatic and day['intervals'] == baseline:
                   raise SystemExit('Unchanged official intervals; no signal sent')
               data = {'kind': 'oa_schedule_changed', 'operator': operator, 'queue': queue, 'date': day['date']}
               payload = {'message': {'topic': prefix + '_' + operator + '_' + queue.encode('utf-8').hex(), 'android': {'priority': 'normal', 'ttl': '180s'}, 'data': data}}
