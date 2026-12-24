@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           file=OA-Collector-Stage-HOE-Source.tar.gz
-          echo "e8f64a4391dbbaa54b3e9cfa4b9d7edc6874bc5244b4d0749f3bee974d29223c $file" | sha256sum --check -
+          echo "a6d3773fc153b8000950ad380a691211dbce7e14f9b3022c09f17a76c861f38d $file" | sha256sum --check -
           dir=$(mktemp -d)
           tar --no-same-owner -xzf "$file" -C "$dir"
           cd "$dir"
