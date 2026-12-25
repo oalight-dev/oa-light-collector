@@ -116,7 +116,7 @@ jobs:
               remaining = int((datetime.datetime(2026,12,26,11,7,tzinfo=datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
               if remaining <= 0:
                   raise SystemExit('QA access window closed before send')
-              payload = {'message': {'topic': prefix + '_' + operator + '_' + queue.encode('utf-8').hex(), 'android': {'priority': 'normal', 'ttl': str(min(86400, remaining)) + 's', 'collapse_key': 'oa_qa_' + os.environ['QA_CONTROL_ROUTE']}, 'data': data}}
+              payload = {'message': {'topic': prefix + '_' + operator + '_' + queue.encode('utf-8').hex(), 'android': {'priority': 'normal', 'ttl': str(min(86400, remaining)) + 's', 'collapse_key': 'oa_qa_refresh_saved'}, 'data': data}}
               digest = hashlib.sha256(json.dumps(day['intervals'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
               for seq in range(1, (2 if probe else 1)+1):
                   if probe:
