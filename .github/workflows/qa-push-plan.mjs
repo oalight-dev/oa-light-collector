@@ -17,7 +17,7 @@ export function planPush(receipt, verified, before=[], after=[]) {
   const routes = new Map();
   for (const row of [...receipt.changed, ...firstPublications(before,after)]) {
     const control = controls.get(row.operator + "/" + row.queue);
-    if (!control || !/^2026-12-(22|23|24|25)$/.test(row.date)) continue;
+    if (!control || !/^2026-12-(25|26|27)$/.test(row.date)) continue;
     if (!routes.has(control) || row.date < routes.get(control).event_date)
       routes.set(control, {control_route: control, event_date: row.date, expected_run: String(receipt.run), deliver_to_poco: "true"});
   }

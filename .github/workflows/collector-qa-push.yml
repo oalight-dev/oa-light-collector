@@ -6,6 +6,10 @@ on:
         description: Deliver one private signal only for an actual changed staging graph
         type: boolean
         default: false
+      probe_pair:
+        description: Send two identical QA wake signals to the one selected private route for offline collapse verification
+        type: boolean
+        default: false
       control_route:
         description: Exact monitored queue for one private QA delivery
         type: choice
@@ -31,6 +35,7 @@ jobs:
       - name: Validate authorization or send one private POCO signal
         env:
           QA_DELIVER: ${{ inputs.deliver_to_poco }}
+          QA_PROBE: ${{ inputs.probe_pair }}
           QA_CONTROL_ROUTE: ${{ inputs.control_route }}
           QA_STAGE_RUN: ${{ inputs.expected_run }}
           QA_EVENT_DATE: ${{ inputs.event_date }}
@@ -57,7 +62,7 @@ jobs:
                   raise SystemExit(f'{label}: HTTP {error.code}; {tag}; {reason}') from None
               except (urllib.error.URLError, TimeoutError, ValueError):
                   raise SystemExit(f'{label}: request failed') from None
-          if datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026,12,25,tzinfo=datetime.timezone.utc):
+          if datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026,12,26,11,7,tzinfo=datetime.timezone.utc):
               raise SystemExit('QA access window closed')
           audience = '//iam.googleapis.com/projects/701822352771/locations/global/workloadIdentityPools/oa-light-qa-push/providers/github-qa-push'
           oidc = request_json('GitHub OIDC', os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&' + urllib.parse.urlencode({'audience': 'https:' + audience}), {'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})['value']
@@ -66,6 +71,11 @@ jobs:
           live = os.environ.get('QA_DELIVER') == 'true'
           event_date = os.environ.get('QA_EVENT_DATE', '')
           automatic = bool(event_date)
+          probe = os.environ.get('QA_PROBE') == 'true'
+          if live and not automatic and not probe:
+              raise SystemExit('Manual live send must use explicit QA probe')
+          if probe and (automatic or not live or os.environ.get('GITHUB_ACTOR') != 'oalight-dev' or os.environ.get('GITHUB_RUN_ATTEMPT') != '1'):
+              raise SystemExit('Probe requires a first-attempt owner manual dispatch')
           if automatic and (not live or os.environ.get('GITHUB_ACTOR') != 'github-actions[bot]' or os.environ.get('GITHUB_RUN_ATTEMPT') != '1'):
               raise SystemExit('Not an eligible automatic QA dispatch')
           if live:
@@ -95,16 +105,26 @@ jobs:
                   today = datetime.datetime.now(ZoneInfo('Europe/Kyiv')).date()
                   if event_date not in (today.isoformat(), (today+datetime.timedelta(days=1)).isoformat()):
                       raise SystemExit('Change date no longer current')
-              day = next((d for d in envelope.get('days', []) if d.get('date') == (event_date if automatic else '2026-12-22')), None)
+              from zoneinfo import ZoneInfo
+              today = datetime.datetime.now(ZoneInfo('Europe/Kyiv')).date().isoformat()
+              day = next((d for d in envelope.get('days', []) if d.get('date') == (event_date if automatic else today)), None)
               if not day or day.get('status') != 'confirmed' or not day.get('publishedLocal') or not isinstance(day.get('intervals'), list):
                   raise SystemExit('No fresh confirmed schedule for the control day')
-              if not automatic and day['intervals'] == baseline:
+              if not automatic and not probe and day['intervals'] == baseline:
                   raise SystemExit('Unchanged official intervals; no signal sent')
               data = {'kind': 'oa_schedule_changed', 'operator': operator, 'queue': queue, 'date': day['date']}
-              payload = {'message': {'topic': prefix + '_' + operator + '_' + queue.encode('utf-8').hex(), 'android': {'priority': 'normal', 'ttl': '180s'}, 'data': data}}
+              remaining = int((datetime.datetime(2026,12,26,11,7,tzinfo=datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+              if remaining <= 0:
+                  raise SystemExit('QA access window closed before send')
+              payload = {'message': {'topic': prefix + '_' + operator + '_' + queue.encode('utf-8').hex(), 'android': {'priority': 'normal', 'ttl': str(min(86400, remaining)) + 's', 'collapse_key': 'oa_qa_' + os.environ['QA_CONTROL_ROUTE']}, 'data': data}}
               digest = hashlib.sha256(json.dumps(day['intervals'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-              request_json('FCM POCO send', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps(payload).encode())
-              print('Firebase accepted one private QA signal; stage run ' + expected_run + '; content SHA256 ' + digest)
+              for seq in range(1, (2 if probe else 1)+1):
+                  if probe:
+                      payload['message']['data']['qa_probe_sequence'] = str(seq)
+                  request_json('FCM POCO send', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps(payload).encode())
+                  if probe:
+                      print('Accepted private collapse probe ' + str(seq) + '/2, route ' + os.environ['QA_CONTROL_ROUTE'])
+              print('Firebase accepted ' + ('two private QA probes' if probe else 'one private QA signal') + '; stage run ' + expected_run + '; content SHA256 ' + digest)
               raise SystemExit(0)
           request_json('FCM validate-only', 'https://fcm.googleapis.com/v1/projects/oa-light/messages:send', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}, json.dumps({'validate_only': True, 'message': {'topic': 'oa_qa_validate_only', 'data': {'kind': 'qa_auth_check'}}}).encode())
           print('FCM authorization verified; validate_only=true; no delivery requested.')
