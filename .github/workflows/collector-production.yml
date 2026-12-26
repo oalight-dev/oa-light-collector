@@ -1,0 +1,72 @@
+name: Collector - seven regions to permanent O&A Light API
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7,27,47 * * * *"
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: oa-collector-production
+  cancel-in-progress: false
+jobs:
+  production:
+    if: github.repository_id == '1499206691' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.actor == 'oalight-dev'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install checksum-verified Dart
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base=https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.0/sdk
+          file=dartsdk-linux-x64-release.zip
+          curl -fsSL --max-time 180 "$base/$file" -o "$file"
+          echo "90f7fd75fe21e16437778df882f280910d9bbd4809c90024f21de82435dded1d $file" | sha256sum --check -
+          unzip -q "$file"
+          echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
+      - name: Collect seven regions and publish to production
+        id: publish
+        shell: bash
+        env:
+          TOE_CONTROL_JSON: ${{ secrets.TOE_CONTROL_JSON }}
+        run: |
+          set -euo pipefail
+          file=OA-Collector-Stage-HOE-Source.tar.gz
+          echo "a6d3773fc153b8000950ad380a691211dbce7e14f9b3022c09f17a76c861f38d $file" | sha256sum --check -
+          dir=$(mktemp -d)
+          tar --no-same-owner -xzf "$file" -C "$dir"
+          cd "$dir"
+          sed -i '/^import {refreshCoe}/d; s/\[refreshRoe,refreshCoe\]/[refreshRoe]/' phone-pilot-20261216/refresh.mjs
+          sed -i "s/'toe','coe','roe'/'toe','roe'/" cloud/validate.mjs
+          if grep -q refreshCoe phone-pilot-20261216/refresh.mjs; then exit 64; fi
+          OA_PARTIAL_STAGE=1 bash cloud/collect-once.sh
+          unset TOE_CONTROL_JSON
+          node --input-type=module <<'NODE'
+          import {readFile} from "node:fs/promises";
+          const root="https://oa-light-api.oalight-dev.workers.dev";
+          const ops=["poe","toe","roe","loe","hoe","voe","zoe"];
+          const outcomes=await Promise.all(ops.map(async x=>{try{return [x,JSON.parse(await readFile("cloud-test-output/"+x+".json","utf8"))];}catch(e){if(e.code==="ENOENT")return null;throw e;}}));
+          const data=Object.fromEntries(outcomes.filter(Boolean));
+          const tokenUrl=new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          tokenUrl.searchParams.set("audience","oa-light-collector-cloud-v1");
+          const auth=await fetch(tokenUrl,{redirect:"error",signal:AbortSignal.timeout(8000),headers:{authorization:"Bearer "+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
+          if(!auth.ok) throw new Error("GitHub did not issue the production identity");
+          const token=(await auth.json()).value;
+          if(typeof token!=="string"||!token)throw new Error("Missing production identity");
+          const r=await fetch(root+"/ingest/v1/snapshot",{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),headers:{"content-type":"application/json",authorization:"Bearer "+token},body:JSON.stringify(data)});
+          if(r.status!==201)throw new Error("Production rejected snapshot (HTTP "+r.status+")");
+          const receipt=await r.json();
+          if(receipt.routes!==89||receipt.run!==Number(process.env.GITHUB_RUN_NUMBER)||!receipt.counts||receipt.counts.freshToday+receipt.counts.freshTomorrow<1)throw new Error("Unexpected production receipt");
+          for(let retry=0;retry<8;retry++){
+            const s=await fetch(root+"/v1/status",{redirect:"error",signal:AbortSignal.timeout(8000)});
+            const v=s.ok?await s.json():null;
+            if(v?.ready&&v.routes===89&&v.run===receipt.run&&v.counts?.freshToday===receipt.counts.freshToday&&v.counts?.retainedToday===receipt.counts.retainedToday&&v.counts?.missingToday===receipt.counts.missingToday&&v.counts?.freshTomorrow===receipt.counts.freshTomorrow){console.log("Production readback verified",v.counts);process.exit(0);}
+            await new Promise(r=>setTimeout(r,10000));
+          }
+          throw new Error("Production accepted write but readback not yet visible");
+          NODE
